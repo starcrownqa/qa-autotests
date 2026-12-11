@@ -47,10 +47,10 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.gate.outputs.skip == 'false'
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         if: steps.gate.outputs.skip == 'false'
         with:
           node-version: '22'
@@ -64,7 +64,7 @@ jobs:
 
       - name: Кеш браузера
         if: steps.gate.outputs.skip == 'false'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/ms-playwright
           key: pw-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', matrix.brand)) }}
@@ -112,7 +112,7 @@ jobs:
 
       - name: Отчёт целиком — в артефакты
         if: steps.gate.outputs.skip == 'false' && always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: отчёт-${{ matrix.brand }}-${{ github.run_number }}
           path: ${{ matrix.brand }}/playwright-report
