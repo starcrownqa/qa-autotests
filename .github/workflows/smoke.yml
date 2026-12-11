@@ -106,7 +106,8 @@ jobs:
           PROXY_USER: ${{ secrets.PROXY_USER }}
           PROXY_PASS: ${{ secrets.PROXY_PASS }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
-          TEST_EMAIL: ${{ secrets.TEST_EMAIL }}
+          # Игрок у каждого бренда свой: аккаунт LilaBet на GoCrown не войдёт.
+          TEST_EMAIL: ${{ matrix.brand == 'lilabet' && secrets.TEST_EMAIL_LILABET || secrets.TEST_EMAIL_GOCROWN }}
         run: npx playwright test --grep @smoke
 
       - name: Отчёт целиком — в артефакты

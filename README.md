@@ -59,7 +59,7 @@ Settings → Secrets and variables → Actions:
 | `STAND_USER`, `STAND_PASS` | basic-auth стендов, единый на оба бренда |
 | `PROXY_SERVER`, `PROXY_USER`, `PROXY_PASS` | немецкий прокси, без него прод отдаёт гео-блок |
 | `TEST_PASSWORD` | пароль тестовых учёток |
-| `TEST_EMAIL` | существующий игрок для проверки входа; не задан — тест входа пропускается |
+| `TEST_EMAIL_LILABET`, `TEST_EMAIL_GOCROWN` | существующий игрок каждого бренда для проверки входа; не задан — тест входа пропускается |
 | `N8N_SMOKE_WEBHOOK_LILABET`, `N8N_SMOKE_WEBHOOK_GOCROWN` | адреса вебхуков n8n |
 | `N8N_WEBHOOK_TOKEN` | токен к ним |
 
