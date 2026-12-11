@@ -1,0 +1,16 @@
+{
+  "name": "lilabet-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "E2E-автотесты LilaBet (прод): регистрация и авторизация",
+  "scripts": {
+    "test": "playwright test",
+    "smoke": "playwright test --grep @smoke",
+    "report": "playwright show-report",
+    "slack:report": "node tools/slack-report.js",
+    "install:browsers": "playwright install chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

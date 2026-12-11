@@ -1,0 +1,99 @@
+{
+  "name": "LilaBet E2E → Slack",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lilabet-smoke",
+        "authentication": "headerAuth",
+        "options": {}
+      },
+      "id": "hook-lilabet",
+      "name": "Отчёт из GitHub Actions",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "smoke-lilabet",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "RAYtbSTmgu1KK6wo",
+          "name": "Смоук из GitHub (заголовок)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Отчёт приходит из GitHub Actions готовым JSON — тесты гоняет раннер,\n// n8n только доставляет результат в Slack. Раньше здесь запускался\n// executeCommand на сервере n8n; с переездом в GitHub он не нужен.\n//\n// Падений нет → messages пуст → возвращаем [], ветка обрывается, в Slack\n// ничего не уходит. Это и есть «пишем только когда сломалось».\nconst body = $input.first().json.body;\n\nif (!body || typeof body !== 'object') {\n  return [\n    {\n      json: {\n        message:\n          ':x: lilabet · прогон не состоялся\\n' +\n          'n8n получил запрос без разбираемого тела. Смотри логи прогона в GitHub Actions.',\n        failed: 1,\n      },\n    },\n  ];\n}\n\n// Ссылка на прогон приходит от Actions — без неё в Slack некуда пойти смотреть.\nconst tail = body.runUrl ? `\\n<${body.runUrl}|Логи и отчёт прогона>` : '';\n\nreturn (body.messages || []).map((message) => ({\n  json: {\n    message: message + tail,\n    failed: body.failed,\n    flaky: body.flaky,\n    passed: body.passed,\n    duration: body.duration,\n  },\n}));\n"
+      },
+      "id": "code-lilabet",
+      "name": "Собрать сообщение",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0CLYKNG8NP",
+          "mode": "id"
+        },
+        "text": "={{ $json.message }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "slack-lilabet",
+      "name": "Написать в Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "edjeDVmbqg2wh1mf",
+          "name": "Slack account 16"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Отчёт из GitHub Actions": {
+      "main": [
+        [
+          {
+            "node": "Собрать сообщение",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Собрать сообщение": {
+      "main": [
+        [
+          {
+            "node": "Написать в Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "timezone": "Asia/Baku"
+  }
+}

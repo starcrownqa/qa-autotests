@@ -1,0 +1,240 @@
+{
+  "name": "Доступность LilaBet и GoCrown → Slack",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "Каждые 5 минут",
+      "name": "Каждые 5 минут"
+    },
+    {
+      "parameters": {
+        "url": "http://www.gstatic.com/generate_204",
+        "options": {
+          "timeout": 20000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        0
+      ],
+      "id": "Контроль напрямую",
+      "name": "Контроль напрямую",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "url": "http://www.gstatic.com/generate_204",
+        "options": {
+          "timeout": 20000,
+          "proxy": "={{ $env.PROXY_URL }}",
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "id": "Контроль через прокси",
+      "name": "Контроль через прокси",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * Логика проверки доступности. Один источник на оба Code-узла workflow.\n * Чистые функции, без обращений к n8n — поэтому их можно гонять локально:\n *   node n8n/src/selftest.js\n */\n\nconst BRANDS = [\n  { key: 'lilabet', name: 'LilaBet', host: 'https://lila.bet', marker: 'Lila' },\n  { key: 'gocrown', name: 'GoCrown', host: 'https://gocrown.com', marker: 'GoCrown' },\n];\n\n// Сколько провалов подряд до алерта. 2 при интервале 5 минут = не шумим на одиночной сетевой икоте.\nconst THRESHOLD = 2;\n\n// Гео-блок по тексту страницы НЕ ловится: SPA отдаёт весь словарь локализации\n// разом, и фраза «cannot be accessed in your country» лежит в любом здоровом\n// лобби. Проверено 25.11.2026 — поиск по телу давал ложное падение.\n// Вместо этого требуем положительный признак: заголовок настоящего лобби.\n\n/**\n * Проверки, которые уходят в ноду «Запрос к брендам».\n * Пороги подобраны по живому проду 25.11.2026 — см. n8n/README.md.\n */\nfunction buildChecks() {\n  const out = [];\n  for (const b of BRANDS) {\n    out.push({\n      key: `${b.key}.lobby`,\n      target: b.key,\n      brand: b.name,\n      label: 'Лобби',\n      url: `${b.host}/en/games/categories/all/`,\n      headers: {},\n      expect: {\n        status: 200,\n        contentType: 'text/html',\n        titleIncludes: ['Casino Games', b.marker],\n        bodyIncludes: ['_next'],\n      },\n    });\n    out.push({\n      key: `${b.key}.bff`,\n      target: b.key,\n      brand: b.name,\n      label: 'BFF',\n      url: `${b.host}/bff/api/player/`,\n      // Без этого заголовка платформа отвечает 406 на что угодно.\n      headers: { Accept: 'application/vnd.s.v1+json' },\n      expect: {\n        status: 200,\n        contentType: 'vnd\\\\.s\\\\.v1\\\\+json',\n        jsonHas: 'language',\n      },\n    });\n  }\n  return out;\n}\n\n/** Короткая причина из ошибки ноды HTTP Request. */\nfunction shortError(err) {\n  if (!err) return '';\n  const raw = typeof err === 'string' ? err : err.message || err.description || JSON.stringify(err);\n  if (/ETIMEDOUT|ESOCKETTIMEDOUT|timeout/i.test(raw)) return 'таймаут';\n  if (/ENOTFOUND|EAI_AGAIN/i.test(raw)) return 'имя не резолвится';\n  if (/ECONNREFUSED/i.test(raw)) return 'соединение отвергнуто';\n  if (/ECONNRESET/i.test(raw)) return 'соединение оборвано';\n  if (/certificate|CERT_/i.test(raw)) return 'проблема с сертификатом';\n  return String(raw).replace(/\\s+/g, ' ').slice(0, 80);\n}\n\n/**\n * Сверяет один ответ с ожиданиями. Код 200 сам по себе ничего не доказывает:\n * прод умеет отдавать 200 и HTML там, где должен быть JSON API, — поэтому\n * проверяем ещё тип содержимого и маркеры в теле.\n */\nfunction evaluate(check, res) {\n  if (!res || res.error) return { ok: false, reason: shortError(res && res.error) || 'нет ответа' };\n\n  const e = check.expect || {};\n  const status = res.statusCode;\n  if (typeof status !== 'number') return { ok: false, reason: 'нет кода ответа' };\n  if (status !== e.status) return { ok: false, reason: `HTTP ${status}, ждали ${e.status}` };\n\n  const headers = res.headers || {};\n  const ct = String(headers['content-type'] || headers['Content-Type'] || '');\n  if (e.contentType && !new RegExp(e.contentType, 'i').test(ct)) {\n    return { ok: false, reason: `тип ответа «${ct || 'не указан'}»` };\n  }\n\n  // Нода HTTP Request с fullResponse кладёт тело в `data`, а не в `body`.\n  // Проверено 11.12.2026: `res.body` там всегда undefined, и проверка JSON\n  // падала с «Cannot use 'in' operator».\n  const payload = res.body !== undefined && res.body !== null ? res.body : res.data;\n  const body = typeof payload === 'string' ? payload : JSON.stringify(payload == null ? '' : payload);\n\n  if (e.titleIncludes) {\n    const m = body.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);\n    const title = m ? m[1].trim() : '';\n    if (!title) return { ok: false, reason: 'у страницы нет заголовка' };\n    for (const needle of e.titleIncludes) {\n      if (!title.includes(needle)) {\n        return { ok: false, reason: `чужая страница, заголовок «${title.slice(0, 50)}»` };\n      }\n    }\n  }\n\n  for (const needle of e.bodyIncludes || []) {\n    if (!body.includes(needle)) return { ok: false, reason: `в ответе нет «${needle}»` };\n  }\n  if (e.jsonHas) {\n    let parsed;\n    try {\n      parsed = typeof payload === 'object' && payload !== null ? payload : JSON.parse(body);\n    } catch (err) {\n      return { ok: false, reason: 'ответ не разбирается как JSON' };\n    }\n    if (typeof parsed !== 'object' || parsed === null) {\n      return { ok: false, reason: 'ответ не разбирается как JSON' };\n    }\n    if (!(e.jsonHas in parsed)) return { ok: false, reason: `в JSON нет поля «${e.jsonHas}»` };\n  }\n  return { ok: true, reason: '' };\n}\n\nfunction baku(ts) {\n  return new Date(ts).toLocaleString('ru-RU', {\n    timeZone: 'Asia/Baku',\n    day: '2-digit', month: '2-digit', year: 'numeric',\n    hour: '2-digit', minute: '2-digit',\n  });\n}\n\nfunction humanSpan(ms) {\n  const m = Math.round(ms / 60000);\n  if (m < 1) return 'меньше минуты';\n  if (m < 60) return `${m} мин`;\n  const h = Math.floor(m / 60);\n  return `${h} ч ${m % 60} мин`;\n}\n\n/**\n * Ведёт счётчик провалов подряд и говорит, надо ли писать.\n * Возвращает null, когда состояние не изменилось, — молчим.\n */\nfunction track(state, key, ok, now) {\n  const s = (state[key] = state[key] || { fails: 0, alerted: false, since: null });\n  if (ok) {\n    const wasAlerted = s.alerted;\n    const since = s.since;\n    s.fails = 0;\n    s.alerted = false;\n    s.since = null;\n    return wasAlerted ? { kind: 'recovered', since } : null;\n  }\n  s.fails += 1;\n  if (!s.since) s.since = now;\n  if (s.fails >= THRESHOLD && !s.alerted) {\n    s.alerted = true;\n    return { kind: 'down', since: s.since, fails: s.fails };\n  }\n  return null;\n}\n\n/**\n * Главное решение.\n * @param {object} a\n * @param {object[]} a.checks   — то, что отдала нода «Что проверяем»\n * @param {object[]} a.results  — ответы ноды «Запрос к брендам», в том же порядке\n * @param {object}   a.direct   — ответ контрольной ноды напрямую\n * @param {object}   a.viaProxy — ответ контрольной ноды через прокси\n * @param {object}   a.state    — статика workflow, меняется на месте\n * @param {number}   a.now\n * @returns {{messages: string[], summary: object}}\n */\nfunction decide({ checks, results, direct, viaProxy, state, now }) {\n  const messages = [];\n  const controlExpect = { status: 204 };\n\n  const netOk = evaluate({ expect: controlExpect }, direct).ok;\n  const proxyOk = evaluate({ expect: controlExpect }, viaProxy).ok;\n\n  // Сначала разбираемся с собой. Если лежим мы, про бренды мы просто ничего не знаем.\n  const netEvent = track(state, 'self.net', netOk, now);\n  if (netEvent) {\n    messages.push(\n      netEvent.kind === 'down'\n        ? `:warning: *Проверка доступности ослепла* — у n8n нет сети наружу.\\n` +\n          `Статус LilaBet и GoCrown неизвестен, алерты по брендам придержаны.\\n` +\n          `С ${baku(netEvent.since)} (Баку)`\n        : `:large_green_circle: Сеть у n8n вернулась, проверки снова идут. Были слепы ${humanSpan(now - netEvent.since)}.`,\n    );\n  }\n\n  const proxyEvent = netOk ? track(state, 'self.proxy', proxyOk, now) : null;\n  if (proxyEvent) {\n    messages.push(\n      proxyEvent.kind === 'down'\n        ? `:warning: *Немецкий прокси не отвечает* — проверить бренды не через что.\\n` +\n          `Сеть у n8n при этом есть, значит дело в прокси, а не в платформе.\\n` +\n          `Статус LilaBet и GoCrown неизвестен, алерты по брендам придержаны.\\n` +\n          `С ${baku(proxyEvent.since)} (Баку)`\n        : `:large_green_circle: Прокси вернулся, проверки брендов снова идут. Молчали ${humanSpan(now - proxyEvent.since)}.`,\n    );\n  }\n\n  const trustworthy = netOk && proxyOk;\n  const summary = { netOk, proxyOk, trustworthy, brands: {} };\n\n  // Бренды оцениваем, только когда себе доверяем. Иначе замораживаем счётчики.\n  for (const brand of BRANDS) {\n    const mine = checks\n      .map((c, i) => ({ check: c, res: results[i] }))\n      .filter((p) => p.check.target === brand.key);\n    if (!mine.length) continue;\n\n    const verdicts = mine.map((p) => ({ ...p, verdict: evaluate(p.check, p.res) }));\n    const broken = verdicts.filter((v) => !v.verdict.ok);\n    const ok = broken.length === 0;\n    summary.brands[brand.key] = { ok, broken: broken.map((v) => `${v.check.label}: ${v.verdict.reason}`) };\n\n    if (!trustworthy) continue;\n\n    const event = track(state, brand.key, ok, now);\n    if (!event) continue;\n\n    if (event.kind === 'down') {\n      // Заголовок должен отличать «лежит целиком» от «открывается, но сломан»:\n      // 24.11.2026 на LilaBet сайт работал, а вход отдавал 500 — заголовок\n      // «не отвечает» увёл бы разбор не туда.\n      const whole = broken.length === verdicts.length;\n      const head = whole\n        ? `:red_circle: *${brand.name} не отвечает*`\n        : `:large_orange_circle: *${brand.name} работает не полностью*`;\n      const alive = verdicts.filter((v) => v.verdict.ok).map((v) => v.check.label);\n      const lines = broken.map((v) => `• ${v.check.label} — ${v.verdict.reason}`).join('\\n');\n      messages.push(\n        `${head}\\n` +\n          `${lines}\\n` +\n          (alive.length ? `В порядке: ${alive.join(', ')}.\\n` : '') +\n          `Два прогона подряд, не разовая икота. Началось ${baku(event.since)} (Баку), гео DE.\\n` +\n          `${brand.host}`,\n      );\n    } else {\n      messages.push(\n        `:large_green_circle: *${brand.name} снова в норме*\\n` +\n          `Было не в порядке ${humanSpan(now - event.since)}. ${baku(now)} (Баку)`,\n      );\n    }\n  }\n\n  return { messages, summary };\n}\n\n\n// ——— склейка с n8n ———\nreturn buildChecks().map((c) => ({ json: c }));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ],
+      "id": "Что проверяем",
+      "name": "Что проверяем"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "specifyHeaders": "json",
+        "jsonHeaders": "={{ JSON.stringify($json.headers) }}",
+        "options": {
+          "timeout": 20000,
+          "proxy": "={{ $env.PROXY_URL }}",
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        0
+      ],
+      "id": "Запрос к брендам",
+      "name": "Запрос к брендам",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "",
+          "name": "Стенды Starcrown (basic)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * Логика проверки доступности. Один источник на оба Code-узла workflow.\n * Чистые функции, без обращений к n8n — поэтому их можно гонять локально:\n *   node n8n/src/selftest.js\n */\n\nconst BRANDS = [\n  { key: 'lilabet', name: 'LilaBet', host: 'https://lila.bet', marker: 'Lila' },\n  { key: 'gocrown', name: 'GoCrown', host: 'https://gocrown.com', marker: 'GoCrown' },\n];\n\n// Сколько провалов подряд до алерта. 2 при интервале 5 минут = не шумим на одиночной сетевой икоте.\nconst THRESHOLD = 2;\n\n// Гео-блок по тексту страницы НЕ ловится: SPA отдаёт весь словарь локализации\n// разом, и фраза «cannot be accessed in your country» лежит в любом здоровом\n// лобби. Проверено 25.11.2026 — поиск по телу давал ложное падение.\n// Вместо этого требуем положительный признак: заголовок настоящего лобби.\n\n/**\n * Проверки, которые уходят в ноду «Запрос к брендам».\n * Пороги подобраны по живому проду 25.11.2026 — см. n8n/README.md.\n */\nfunction buildChecks() {\n  const out = [];\n  for (const b of BRANDS) {\n    out.push({\n      key: `${b.key}.lobby`,\n      target: b.key,\n      brand: b.name,\n      label: 'Лобби',\n      url: `${b.host}/en/games/categories/all/`,\n      headers: {},\n      expect: {\n        status: 200,\n        contentType: 'text/html',\n        titleIncludes: ['Casino Games', b.marker],\n        bodyIncludes: ['_next'],\n      },\n    });\n    out.push({\n      key: `${b.key}.bff`,\n      target: b.key,\n      brand: b.name,\n      label: 'BFF',\n      url: `${b.host}/bff/api/player/`,\n      // Без этого заголовка платформа отвечает 406 на что угодно.\n      headers: { Accept: 'application/vnd.s.v1+json' },\n      expect: {\n        status: 200,\n        contentType: 'vnd\\\\.s\\\\.v1\\\\+json',\n        jsonHas: 'language',\n      },\n    });\n  }\n  return out;\n}\n\n/** Короткая причина из ошибки ноды HTTP Request. */\nfunction shortError(err) {\n  if (!err) return '';\n  const raw = typeof err === 'string' ? err : err.message || err.description || JSON.stringify(err);\n  if (/ETIMEDOUT|ESOCKETTIMEDOUT|timeout/i.test(raw)) return 'таймаут';\n  if (/ENOTFOUND|EAI_AGAIN/i.test(raw)) return 'имя не резолвится';\n  if (/ECONNREFUSED/i.test(raw)) return 'соединение отвергнуто';\n  if (/ECONNRESET/i.test(raw)) return 'соединение оборвано';\n  if (/certificate|CERT_/i.test(raw)) return 'проблема с сертификатом';\n  return String(raw).replace(/\\s+/g, ' ').slice(0, 80);\n}\n\n/**\n * Сверяет один ответ с ожиданиями. Код 200 сам по себе ничего не доказывает:\n * прод умеет отдавать 200 и HTML там, где должен быть JSON API, — поэтому\n * проверяем ещё тип содержимого и маркеры в теле.\n */\nfunction evaluate(check, res) {\n  if (!res || res.error) return { ok: false, reason: shortError(res && res.error) || 'нет ответа' };\n\n  const e = check.expect || {};\n  const status = res.statusCode;\n  if (typeof status !== 'number') return { ok: false, reason: 'нет кода ответа' };\n  if (status !== e.status) return { ok: false, reason: `HTTP ${status}, ждали ${e.status}` };\n\n  const headers = res.headers || {};\n  const ct = String(headers['content-type'] || headers['Content-Type'] || '');\n  if (e.contentType && !new RegExp(e.contentType, 'i').test(ct)) {\n    return { ok: false, reason: `тип ответа «${ct || 'не указан'}»` };\n  }\n\n  // Нода HTTP Request с fullResponse кладёт тело в `data`, а не в `body`.\n  // Проверено 11.12.2026: `res.body` там всегда undefined, и проверка JSON\n  // падала с «Cannot use 'in' operator».\n  const payload = res.body !== undefined && res.body !== null ? res.body : res.data;\n  const body = typeof payload === 'string' ? payload : JSON.stringify(payload == null ? '' : payload);\n\n  if (e.titleIncludes) {\n    const m = body.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);\n    const title = m ? m[1].trim() : '';\n    if (!title) return { ok: false, reason: 'у страницы нет заголовка' };\n    for (const needle of e.titleIncludes) {\n      if (!title.includes(needle)) {\n        return { ok: false, reason: `чужая страница, заголовок «${title.slice(0, 50)}»` };\n      }\n    }\n  }\n\n  for (const needle of e.bodyIncludes || []) {\n    if (!body.includes(needle)) return { ok: false, reason: `в ответе нет «${needle}»` };\n  }\n  if (e.jsonHas) {\n    let parsed;\n    try {\n      parsed = typeof payload === 'object' && payload !== null ? payload : JSON.parse(body);\n    } catch (err) {\n      return { ok: false, reason: 'ответ не разбирается как JSON' };\n    }\n    if (typeof parsed !== 'object' || parsed === null) {\n      return { ok: false, reason: 'ответ не разбирается как JSON' };\n    }\n    if (!(e.jsonHas in parsed)) return { ok: false, reason: `в JSON нет поля «${e.jsonHas}»` };\n  }\n  return { ok: true, reason: '' };\n}\n\nfunction baku(ts) {\n  return new Date(ts).toLocaleString('ru-RU', {\n    timeZone: 'Asia/Baku',\n    day: '2-digit', month: '2-digit', year: 'numeric',\n    hour: '2-digit', minute: '2-digit',\n  });\n}\n\nfunction humanSpan(ms) {\n  const m = Math.round(ms / 60000);\n  if (m < 1) return 'меньше минуты';\n  if (m < 60) return `${m} мин`;\n  const h = Math.floor(m / 60);\n  return `${h} ч ${m % 60} мин`;\n}\n\n/**\n * Ведёт счётчик провалов подряд и говорит, надо ли писать.\n * Возвращает null, когда состояние не изменилось, — молчим.\n */\nfunction track(state, key, ok, now) {\n  const s = (state[key] = state[key] || { fails: 0, alerted: false, since: null });\n  if (ok) {\n    const wasAlerted = s.alerted;\n    const since = s.since;\n    s.fails = 0;\n    s.alerted = false;\n    s.since = null;\n    return wasAlerted ? { kind: 'recovered', since } : null;\n  }\n  s.fails += 1;\n  if (!s.since) s.since = now;\n  if (s.fails >= THRESHOLD && !s.alerted) {\n    s.alerted = true;\n    return { kind: 'down', since: s.since, fails: s.fails };\n  }\n  return null;\n}\n\n/**\n * Главное решение.\n * @param {object} a\n * @param {object[]} a.checks   — то, что отдала нода «Что проверяем»\n * @param {object[]} a.results  — ответы ноды «Запрос к брендам», в том же порядке\n * @param {object}   a.direct   — ответ контрольной ноды напрямую\n * @param {object}   a.viaProxy — ответ контрольной ноды через прокси\n * @param {object}   a.state    — статика workflow, меняется на месте\n * @param {number}   a.now\n * @returns {{messages: string[], summary: object}}\n */\nfunction decide({ checks, results, direct, viaProxy, state, now }) {\n  const messages = [];\n  const controlExpect = { status: 204 };\n\n  const netOk = evaluate({ expect: controlExpect }, direct).ok;\n  const proxyOk = evaluate({ expect: controlExpect }, viaProxy).ok;\n\n  // Сначала разбираемся с собой. Если лежим мы, про бренды мы просто ничего не знаем.\n  const netEvent = track(state, 'self.net', netOk, now);\n  if (netEvent) {\n    messages.push(\n      netEvent.kind === 'down'\n        ? `:warning: *Проверка доступности ослепла* — у n8n нет сети наружу.\\n` +\n          `Статус LilaBet и GoCrown неизвестен, алерты по брендам придержаны.\\n` +\n          `С ${baku(netEvent.since)} (Баку)`\n        : `:large_green_circle: Сеть у n8n вернулась, проверки снова идут. Были слепы ${humanSpan(now - netEvent.since)}.`,\n    );\n  }\n\n  const proxyEvent = netOk ? track(state, 'self.proxy', proxyOk, now) : null;\n  if (proxyEvent) {\n    messages.push(\n      proxyEvent.kind === 'down'\n        ? `:warning: *Немецкий прокси не отвечает* — проверить бренды не через что.\\n` +\n          `Сеть у n8n при этом есть, значит дело в прокси, а не в платформе.\\n` +\n          `Статус LilaBet и GoCrown неизвестен, алерты по брендам придержаны.\\n` +\n          `С ${baku(proxyEvent.since)} (Баку)`\n        : `:large_green_circle: Прокси вернулся, проверки брендов снова идут. Молчали ${humanSpan(now - proxyEvent.since)}.`,\n    );\n  }\n\n  const trustworthy = netOk && proxyOk;\n  const summary = { netOk, proxyOk, trustworthy, brands: {} };\n\n  // Бренды оцениваем, только когда себе доверяем. Иначе замораживаем счётчики.\n  for (const brand of BRANDS) {\n    const mine = checks\n      .map((c, i) => ({ check: c, res: results[i] }))\n      .filter((p) => p.check.target === brand.key);\n    if (!mine.length) continue;\n\n    const verdicts = mine.map((p) => ({ ...p, verdict: evaluate(p.check, p.res) }));\n    const broken = verdicts.filter((v) => !v.verdict.ok);\n    const ok = broken.length === 0;\n    summary.brands[brand.key] = { ok, broken: broken.map((v) => `${v.check.label}: ${v.verdict.reason}`) };\n\n    if (!trustworthy) continue;\n\n    const event = track(state, brand.key, ok, now);\n    if (!event) continue;\n\n    if (event.kind === 'down') {\n      // Заголовок должен отличать «лежит целиком» от «открывается, но сломан»:\n      // 24.11.2026 на LilaBet сайт работал, а вход отдавал 500 — заголовок\n      // «не отвечает» увёл бы разбор не туда.\n      const whole = broken.length === verdicts.length;\n      const head = whole\n        ? `:red_circle: *${brand.name} не отвечает*`\n        : `:large_orange_circle: *${brand.name} работает не полностью*`;\n      const alive = verdicts.filter((v) => v.verdict.ok).map((v) => v.check.label);\n      const lines = broken.map((v) => `• ${v.check.label} — ${v.verdict.reason}`).join('\\n');\n      messages.push(\n        `${head}\\n` +\n          `${lines}\\n` +\n          (alive.length ? `В порядке: ${alive.join(', ')}.\\n` : '') +\n          `Два прогона подряд, не разовая икота. Началось ${baku(event.since)} (Баку), гео DE.\\n` +\n          `${brand.host}`,\n      );\n    } else {\n      messages.push(\n        `:large_green_circle: *${brand.name} снова в норме*\\n` +\n          `Было не в порядке ${humanSpan(now - event.since)}. ${baku(now)} (Баку)`,\n      );\n    }\n  }\n\n  return { messages, summary };\n}\n\n\n// ——— склейка с n8n ———\n// Состояние живёт между запусками: счётчики провалов и «уже писали / ещё нет».\nconst sd = $getWorkflowStaticData('global');\nsd.state = sd.state || {};\n\nconst checks = $('Что проверяем').all().map((i) => i.json);\nconst results = $input.all().map((i) => i.json);\nconst direct = $('Контроль напрямую').first().json;\nconst viaProxy = $('Контроль через прокси').first().json;\n\nconst { messages, summary } = decide({\n  checks, results, direct, viaProxy, state: sd.state, now: Date.now(),\n});\n\n// Пустой массив обрывает ветку — в Slack ничего не уходит.\nif (!messages.length) return [];\nreturn messages.map((text) => ({ json: { text, summary } }));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        0
+      ],
+      "id": "Решить, писать ли",
+      "name": "Решить, писать ли"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "qa-alerts-lilabet-gocrown",
+          "mode": "name"
+        },
+        "text": "={{ $json.text }}",
+        "otherOptions": {
+          "mrkdwn": true
+        }
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        1320,
+        0
+      ],
+      "id": "Написать в Slack",
+      "name": "Написать в Slack",
+      "credentials": {
+        "slackApi": {
+          "id": "",
+          "name": ""
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Каждые 5 минут": {
+      "main": [
+        [
+          {
+            "node": "Контроль напрямую",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Контроль напрямую": {
+      "main": [
+        [
+          {
+            "node": "Контроль через прокси",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Контроль через прокси": {
+      "main": [
+        [
+          {
+            "node": "Что проверяем",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Что проверяем": {
+      "main": [
+        [
+          {
+            "node": "Запрос к брендам",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Запрос к брендам": {
+      "main": [
+        [
+          {
+            "node": "Решить, писать ли",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Решить, писать ли": {
+      "main": [
+        [
+          {
+            "node": "Написать в Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveExecutionProgress": false,
+    "executionTimeout": 300,
+    "timezone": "Asia/Baku"
+  },
+  "pinData": {}
+}
