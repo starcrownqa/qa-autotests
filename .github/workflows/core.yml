@@ -1,0 +1,157 @@
+# Частые проверки витрины обоих брендов на проде: лобби, запуск игры,
+# касса, отказ входа несуществующему игроку.
+#
+# Отличие от смоука: эти тесты НИКОГО НЕ РЕГИСТРИРУЮТ. Смоук заводит на
+# проде настоящего игрока, поэтому он раз в сутки; здесь мусора не остаётся,
+# и гонять можно часто — раз в три часа.
+#
+# Вход выполняется существующим игроком из секретов (нужен кассе). Проверка
+# отказа входа нарочно берёт несуществующий адрес: неудачные попытки по
+# живому логину вешают на аккаунт капчу, и после этого ломается смоук.
+#
+# Результат уходит тем же путём, что и у смоука: n8n → #qa-alerts-lilabet-gocrown.
+name: Проверки витрины LilaBet и GoCrown
+
+on:
+  schedule:
+    # Каждые три часа в :20. Смоук идёт в 02:40 UTC — не пересекаемся с ним,
+    # чтобы два прогона не ломились на прод с одного прокси одновременно.
+    - cron: '20 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      brand:
+        description: 'Какой бренд гонять'
+        type: choice
+        options: [оба, lilabet, gocrown]
+        default: оба
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false          # упал один бренд — второй всё равно гоняем
+      max-parallel: 1           # на прод с одного IP по очереди, не толпой
+      matrix:
+        brand: [lilabet, gocrown]
+
+    steps:
+      - name: Пропустить бренд, если выбран другой
+        id: gate
+        run: |
+          want='${{ github.event.inputs.brand }}'
+          if [ -n "$want" ] && [ "$want" != "оба" ] && [ "$want" != "${{ matrix.brand }}" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Бренд ${{ matrix.brand }} в этом запуске не нужен."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.skip == 'false'
+
+      - uses: actions/setup-node@v7
+        if: steps.gate.outputs.skip == 'false'
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ${{ matrix.brand }}/package-lock.json
+
+      - name: Поставить зависимости
+        if: steps.gate.outputs.skip == 'false'
+        working-directory: ${{ matrix.brand }}
+        run: npm ci
+
+      - name: Кеш браузера
+        if: steps.gate.outputs.skip == 'false'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles(format('{0}/package-lock.json', matrix.brand)) }}
+
+      - name: Поставить Chromium
+        if: steps.gate.outputs.skip == 'false'
+        working-directory: ${{ matrix.brand }}
+        run: npx playwright install --with-deps chromium
+
+      # Прод отдаёт гео-блок всем, кто не из разрешённой страны. Если немецкий
+      # прокси не пускает подсети раннеров GitHub, тесты упадут все разом и
+      # непонятно почему — поэтому проверяем связь отдельным шагом и говорим
+      # об этом прямым текстом.
+      - name: Проверить, что прокси пускает раннер
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_USER: ${{ secrets.PROXY_USER }}
+          PROXY_PASS: ${{ secrets.PROXY_PASS }}
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 \
+            --proxy "http://$PROXY_USER:$PROXY_PASS@$PROXY_SERVER" \
+            http://www.gstatic.com/generate_204 || echo 000)
+          if [ "$code" != "204" ]; then
+            echo "::error::Прокси не отвечает с раннера GitHub (код $code). Либо провайдер режет облачные IP, либо кончился трафик. Без прокси прод отдаёт гео-блок — гонять смысла нет."
+            exit 1
+          fi
+          echo "Прокси отвечает, продолжаем."
+
+      - name: Прогнать проверки витрины
+        if: steps.gate.outputs.skip == 'false'
+        id: run
+        continue-on-error: true     # падение тестов — это результат, а не поломка прогона
+        working-directory: ${{ matrix.brand }}
+        env:
+          STAND_USER: ${{ secrets.STAND_USER }}
+          STAND_PASS: ${{ secrets.STAND_PASS }}
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_USER: ${{ secrets.PROXY_USER }}
+          PROXY_PASS: ${{ secrets.PROXY_PASS }}
+          TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
+          # Игрок у каждого бренда свой: аккаунт LilaBet на GoCrown не войдёт.
+          # Без него касса пропустится — остальные проверки пройдут.
+          TEST_EMAIL: ${{ matrix.brand == 'lilabet' && secrets.TEST_EMAIL_LILABET || secrets.TEST_EMAIL_GOCROWN }}
+        run: npx playwright test --grep @core
+
+      - name: Отчёт целиком — в артефакты
+        if: steps.gate.outputs.skip == 'false' && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: витрина-${{ matrix.brand }}-${{ github.run_number }}
+          path: ${{ matrix.brand }}/playwright-report
+          retention-days: 7
+
+      # Скрипт сам решает, есть ли о чём писать: падений нет — messages пуст,
+      # n8n по этому и молчит. Если отчёта нет вовсе, скрипт скажет и об этом.
+      - name: Отдать результат в n8n
+        if: steps.gate.outputs.skip == 'false' && always()
+        working-directory: ${{ matrix.brand }}
+        env:
+          N8N_HOOK: ${{ secrets.N8N_SMOKE_WEBHOOK_LILABET }}
+          N8N_HOOK_GC: ${{ secrets.N8N_SMOKE_WEBHOOK_GOCROWN }}
+          N8N_TOKEN: ${{ secrets.N8N_WEBHOOK_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          url="$N8N_HOOK"
+          [ "${{ matrix.brand }}" = "gocrown" ] && url="$N8N_HOOK_GC"
+          node tools/slack-report.js > report.json
+          node -e "
+            const r = JSON.parse(require('fs').readFileSync('report.json','utf8'));
+            r.runUrl = process.env.RUN_URL;
+            require('fs').writeFileSync('report.json', JSON.stringify(r));
+            console.log('падений:', r.failed, '| сообщений:', r.messages.length);
+          "
+          code=$(curl -s -o /dev/stderr -w '%{http_code}' --max-time 60 \
+            -X POST "$url" \
+            -H 'Content-Type: application/json' \
+            -H "X-Smoke-Token: $N8N_TOKEN" \
+            --data-binary @report.json)
+          echo "n8n ответил $code"
+          [ "$code" = "200" ] || echo "::warning::n8n не принял отчёт (код $code) — в Slack ничего не ушло, смотри артефакт прогона."
+
+      - name: Повалить шаг, если упали тесты
+        if: steps.gate.outputs.skip == 'false' && steps.run.outcome == 'failure'
+        run: |
+          echo "::error::Проверки витрины ${{ matrix.brand }} упали. Подробности — в артефакте «витрина-${{ matrix.brand }}-${{ github.run_number }}»."
+          exit 1

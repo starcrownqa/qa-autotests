@@ -23,6 +23,9 @@ module.exports = {
     default: 'E2E',
     'tests/login.spec.js': 'Авторизация',
     'tests/registration.spec.js': 'Регистрация',
+    'tests/lobby.spec.js': 'Витрина',
+    'tests/cashier.spec.js': 'Касса',
+    'tests/auth.spec.js': 'Авторизация',
   },
 
   /**
