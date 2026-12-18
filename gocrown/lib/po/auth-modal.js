@@ -34,6 +34,10 @@ const SEL = {
     mail: '#autotest-locator-modal-sign-up-mail',
     pass: '#autotest-locator-modal-sign-up-pass',
     submit: '#autotest-locator-modal-sign-up-btn',
+    // Галка «I am 18 years old and I accept …». У элемента НЕ `id`, а `id-test`,
+    // поэтому поиск по `#autotest-...` его не находит. Появляется в разметке
+    // только после заполнения полей, до этого его в форме нет.
+    consent: '[id-test="autotest-locator-modal-sign-up-check"]',
   },
   logIn: {
     mail: '#autotest-locator-modal-log-in-mail',
@@ -65,6 +69,7 @@ class AuthModal {
     this.mail = this.root.locator(this.sel.mail);
     this.pass = this.root.locator(this.sel.pass);
     this.submit = this.root.locator(this.sel.submit);
+    this.consent = this.sel.consent ? this.root.locator(this.sel.consent) : null;
     this.closeIcon = this.root.locator(SEL.close);
   }
 
@@ -207,8 +212,66 @@ class AuthModal {
       this.typed.password = password;
       await this.pass.fill(password);
     }
+    await this.selectState();
+    await this.acceptTerms();
     // форма валидируется на вводе, кнопка разблокируется не мгновенно
     await this.page.waitForTimeout(800);
+    return this;
+  }
+
+  /**
+   * Выбрать регион (State), если форма его спрашивает.
+   *
+   * Появился на GoCrown 18.12.2026. До этого платформа требовала
+   * `profile.state`, а поля в форме не было: Sign Up молча отдавал
+   * 422 `profile.state blank`, и зарегистрироваться было нельзя.
+   * У LilaBet поля нет — тогда метод ничего не делает.
+   *
+   * autotest-локатора у поля нет, поэтому ищем по подписи. Берём первый
+   * вариант списка: он зависит от страны, а какой именно регион — тесту
+   * всё равно.
+   */
+  async selectState() {
+    const box = this.root.locator('div', { hasText: /^State$/ }).last();
+    // Поле дорисовывается после страны, а не вместе с формой: мгновенная
+    // проверка `count()` его не застаёт. У кого поля нет — ждём впустую
+    // эти секунды один раз за регистрацию, это дешевле пропущенного поля.
+    const appeared = await box
+      .waitFor({ state: 'visible', timeout: 6000 })
+      .then(() => true)
+      .catch(() => false);
+    if (!appeared) return this;
+    await box.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+    await box.click({ timeout: 5000 }).catch(() => {});
+    await this.page.waitForTimeout(1200);
+    const option = this.root.locator('li, [role="option"]').filter({ hasText: /\S/ }).first();
+    if ((await option.count()) === 0) return this;
+    await option.click({ timeout: 5000 }).catch(() => {});
+    await this.page.waitForTimeout(600);
+    return this;
+  }
+
+  /**
+   * Отметить согласие 18+ / Privacy Policy / T&C, если форма его требует.
+   *
+   * Поведение брендов разное, проверено 14.12.2026 на проде:
+   *  - GoCrown — галка снята, и без неё Sign Up остаётся disabled. Это верно.
+   *  - LilaBet — галка приходит уже с `checked`, кнопка активна сразу.
+   * Поэтому отмечаем только снятую: повторный клик по отмеченной снял бы её.
+   *
+   * Сам input скрыт (класс `peer`, видимую рамку рисует соседний `span`), и
+   * лежит ниже сгиба модалки. Поэтому `check()` падает с «outside of the
+   * viewport», а программный `click()` по label React не замечает. Рабочий
+   * путь — прокрутить к label и кликнуть по нему как человек.
+   */
+  async acceptTerms() {
+    if (!this.consent || (await this.consent.count()) === 0) return this;
+    if (await this.consent.isChecked().catch(() => true)) return this;
+    const label = this.consent.locator('xpath=ancestor::label[1]');
+    if ((await label.count()) === 0) return this;
+    await label.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+    await label.click({ timeout: 5000 }).catch(() => {});
+    await this.page.waitForTimeout(400);
     return this;
   }
 
