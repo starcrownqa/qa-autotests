@@ -10,7 +10,10 @@
  */
 const { test, expect } = require('@playwright/test');
 const { Lobby } = require('../lib/po/lobby');
+const { Site } = require('../lib/po/site');
+const { AuthModal } = require('../lib/po/auth-modal');
 const { manual } = require('../lib/manual');
+const { env } = require('../lib/env');
 
 test.describe('Витрина', () => {
   test(
@@ -22,10 +25,8 @@ test.describe('Витрина', () => {
       // Порог, а не «больше нуля»: одна уцелевшая плитка — это тоже поломка
       // витрины, просто не такая заметная.
       //
-      // Десять, а не «сколько видим»: бренды дорисовывают витрину по-разному.
-      // Замерено 11.12.2026 — LilaBet сразу отдаёт 98 плиток, GoCrown 16,
-      // остальное подтягивает прокруткой. Порог должен ловить пустую витрину,
-      // а не разницу в ленивой отрисовке, иначе тест будет врать на GoCrown.
+      // Десять, а не «сколько видим»: витрина отдаёт первую порцию, остальное
+      // по кнопке Load More. Замерено 30.12.2026 — 18 плиток на обоих брендах.
       const count = await lobby.count();
       expect(count, `в лобби ${count} игр — витрина почти пуста`).toBeGreaterThan(10);
     },
@@ -33,21 +34,31 @@ test.describe('Витрина', () => {
 
   test(
     '@core игра запускается',
-    manual('открой любую игру из лобби — должна открыться страница игры и загрузиться сам слот'),
+    manual('войди существующим игроком, открой лобби, наведи на любую игру и нажми Play — должна открыться страница игры и загрузиться сам слот'),
     async ({ page }) => {
+      // Гостю Play на плитке открывает окно регистрации, а не игру
+      // (проверено 30.12.2026). Запуск из лобби есть только у вошедшего.
+      test.skip(!env.account.email, 'Нужен существующий игрок: TEST_EMAIL в окружении');
+
+      const site = new Site(page);
+      await site.open();
+      const form = await AuthModal.openLogIn(page);
+      await form.fill(env.account.email, env.account.password);
+      await form.clickSubmit();
+      await site.waitAuthorized(45000);
+
       const lobby = await new Lobby(page).open();
-      const href = await lobby.openFirst();
+      // Сам проверяет, что открылась страница игры, и повторяет клик, если нет.
+      const name = await lobby.openFirst();
 
-      // Заголовок — признак того, что открылась именно карточка игры,
-      // а не общая страница и не редирект на лобби.
-      await expect(page, `открылась не страница игры: ${href}`).toHaveURL(/\/game\//);
-
-      // Сам слот живёт в iframe провайдера. Его появление и есть
-      // «игра запустилась»: без него страница просто рамка вокруг пустоты.
-      await expect(
-        page.locator('iframe').first(),
-        'игра не загрузилась — на странице нет фрейма провайдера',
-      ).toBeAttached({ timeout: 45000 });
+      // Сам слот живёт во фрейме провайдера. Без него страница игры —
+      // просто рамка вокруг пустоты.
+      await expect
+        .poll(() => lobby.providerFrames(), {
+          message: `игра «${name}» не загрузилась — на странице нет фрейма провайдера`,
+          timeout: 45000,
+        })
+        .toBeGreaterThan(0);
     },
   );
 });
