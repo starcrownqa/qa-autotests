@@ -37,18 +37,27 @@ function need(name, hint) {
 }
 
 /**
- * Гео прогона — Германия, один прокси на всю регрессию.
+ * Гео прогона. По умолчанию Германия, другое — GEO=CA вместе с прокси этой
+ * страны в PROXY_SERVER=ip:port. Гео и прокси меняются только парой:
+ * по гео выбираются локаль браузера и страна логина в gen_account.py.
  *
- * Прод пускает ещё GB и CA (проверено 23.11.2026), AU отдаёт гео-блок,
- * NL-прокси из Platform/proxy.md не отвечает. Гонять одни и те же проверки
- * по нескольким гео смысла нет: формы везде одинаковые, а прогон множится.
- * Другой прокси при надобности — PROXY_SERVER=ip:port, без правки кода.
+ * С 30.12.2026 регистрация из Германии закрыта намеренно, по просьбе
+ * SoftSwiss: POST /bff/api/users/ отвечает 403
+ * `registration_restricted_in_country`, вход при этом работает.
+ * Поэтому смоук с регистрацией идёт из Канады, а проверки витрины — из DE.
+ *
+ * Прод пускает ещё GB (проверено 23.11.2026), AU отдаёт гео-блок,
+ * NL-прокси из Platform/proxy.md не отвечает.
  */
-const geo = {
-  locale: 'de-DE',
-  tz: 'Europe/Berlin',
-  country: 'DE',
+const GEOS = {
+  DE: { locale: 'de-DE', tz: 'Europe/Berlin', country: 'DE' },
+  CA: { locale: 'en-CA', tz: 'America/Toronto', country: 'CA' },
 };
+const geoKey = String(process.env.GEO || 'DE').toUpperCase();
+const geo = GEOS[geoKey];
+if (!geo) {
+  throw new Error(`Неизвестное гео GEO=${geoKey}. Есть: ${Object.keys(GEOS).join(', ')}.`);
+}
 
 /**
  * Прокси можно отключить (PROXY=off) — например, если тесты уже крутятся

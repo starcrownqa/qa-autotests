@@ -26,7 +26,22 @@ test.describe('Смоук', () => {
       const { email, password } = newAccount();
       const form = await AuthModal.openSignUp(page);
       await form.fill(email, password);
+
+      // Ответ на саму регистрацию. Форма отказ не показывает — просто
+      // остаётся на экране, и без этого тест упал бы невнятным «игрок не
+      // авторизован». Так было 30.12.2026, когда закрыли регистрацию из DE:
+      // сервер отвечал 403 `registration_restricted_in_country`.
+      const signup = page
+        .waitForResponse((r) => r.request().method() === 'POST' && r.url().includes('/bff/api/users'), {
+          timeout: 45000,
+        })
+        .catch(() => null);
       await form.clickSubmit();
+      const res = await signup;
+      if (res && res.status() >= 400) {
+        const body = (await res.text().catch(() => '')).slice(0, 200);
+        throw new Error(`Сервер отклонил регистрацию (гео ${env.geoName}): ${res.status()} ${body}`);
+      }
 
       // Факт регистрации берём с бэкенда, а не с картинки: на этих брендах
       // токена в localStorage нет, источник правды — GET /bff/api/player/.

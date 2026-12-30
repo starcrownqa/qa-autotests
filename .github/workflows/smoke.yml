@@ -5,6 +5,12 @@
 # мусорных учёток. Минутный мониторинг доступности живёт отдельно, в n8n,
 # и никого не регистрирует.
 #
+# Гео — Канада, а не Германия, как у проверок витрины: с 30.12.2026
+# регистрация из DE закрыта намеренно (сервер отвечает 403
+# registration_restricted_in_country). Прокси — секрет PROXY_SERVER_CA.
+# Пока его нет, прогон идёт через немецкий прокси и регистрация падает
+# с этой причиной в тексте ошибки.
+#
 # Результат уходит в n8n (webhook), оттуда — в #qa-alerts-lilabet-gocrown.
 # Своего подключения к Slack у Actions нет намеренно: создавать новое
 # приложение в Slack — админские права, а в n8n канал уже подключён.
@@ -74,14 +80,14 @@ jobs:
         working-directory: ${{ matrix.brand }}
         run: npx playwright install --with-deps chromium
 
-      # Прод отдаёт гео-блок всем, кто не из разрешённой страны. Если немецкий
+      # Прод отдаёт гео-блок всем, кто не из разрешённой страны. Если
       # прокси не пускает подсети раннеров GitHub, тесты упадут все разом и
       # непонятно почему — поэтому проверяем связь отдельным шагом и говорим
       # об этом прямым текстом.
       - name: Проверить, что прокси пускает раннер
         if: steps.gate.outputs.skip == 'false'
         env:
-          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER_CA || secrets.PROXY_SERVER }}
           PROXY_USER: ${{ secrets.PROXY_USER }}
           PROXY_PASS: ${{ secrets.PROXY_PASS }}
         run: |
@@ -102,9 +108,11 @@ jobs:
         env:
           STAND_USER: ${{ secrets.STAND_USER }}
           STAND_PASS: ${{ secrets.STAND_PASS }}
-          PROXY_SERVER: ${{ secrets.PROXY_SERVER }}
+          PROXY_SERVER: ${{ secrets.PROXY_SERVER_CA || secrets.PROXY_SERVER }}
           PROXY_USER: ${{ secrets.PROXY_USER }}
           PROXY_PASS: ${{ secrets.PROXY_PASS }}
+          # Гео меняется только вместе с прокси: без канадского остаёмся в DE.
+          GEO: ${{ secrets.PROXY_SERVER_CA && 'CA' || 'DE' }}
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
           # Игрок у каждого бренда свой: аккаунт LilaBet на GoCrown не войдёт.
           TEST_EMAIL: ${{ matrix.brand == 'lilabet' && secrets.TEST_EMAIL_LILABET || secrets.TEST_EMAIL_GOCROWN }}
