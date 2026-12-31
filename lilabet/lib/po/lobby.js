@@ -51,16 +51,19 @@ class Lobby {
    * открывается. Проверено 30.12.2026 на обоих брендах.
    *
    * Попытку повторяем: у вошедшего игрока на GoCrown витрина
-   * перерисовывается уже после появления, и первый клик уходит в плитку,
-   * которой больше нет.
+   * перерисовывается уже после появления, и плитка, которую тест только что
+   * нашёл, пропадает из DOM. Поэтому всё, что трогает плитку, — внутри
+   * повтора: 31.12.2026 прокрутка стояла до него, и прогон в CI упал
+   * на ней с «Element is not attached to the DOM».
    */
   async openFirst() {
     const tile = this.tiles.first();
-    const name = (await tile.locator('img[alt]').first().getAttribute('alt')) || 'первая игра';
-    await tile.scrollIntoViewIfNeeded();
+    let name = 'первая игра';
     await expect(async () => {
       // Прошлый клик мог сработать с опозданием — второй уже не нужен.
       if (new URL(this.page.url()).pathname.includes('/game/')) return;
+      name = (await tile.locator('img[alt]').first().getAttribute('alt', { timeout: 5000 })) || name;
+      await tile.scrollIntoViewIfNeeded({ timeout: 5000 });
       const box = await tile.boundingBox({ timeout: 5000 });
       if (!box) throw new Error('плитка игры пропала со страницы');
       const x = box.x + box.width / 2;
